@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="spotifyhud"
+version="${version}"
+displayName="Spotify HUD"
+description='''
+Shows what you're playing on Spotify in-game and lets you control it. Press P in game, or type /spotify help.
+'''
+
+[[dependencies.spotifyhud]]
+modId="forge"
+mandatory=true
+versionRange="[47,)"
+ordering="NONE"
+side="CLIENT"
+
+[[dependencies.spotifyhud]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="CLIENT"
