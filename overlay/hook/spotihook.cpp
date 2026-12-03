@@ -132,8 +132,17 @@ static bool Active() {
 
 static bool CursorHidden() {
     CURSORINFO ci = { sizeof(ci) };
-    if (!GetCursorInfo(&ci)) return false;
-    return (ci.flags & CURSOR_SHOWING) == 0;
+    bool hidden = false;
+    if (GetCursorInfo(&ci)) hidden = (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == nullptr;
+    // grabbed mouse also clips the cursor to the game window
+    RECT clip = {0}, scr = { GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0 };
+    scr.right = scr.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    scr.bottom = scr.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    bool clipped = false;
+    if (GetClipCursor(&clip)) clipped = clip.left > scr.left || clip.top > scr.top || clip.right < scr.right || clip.bottom < scr.bottom;
+    static int logged = 0;
+    if (logged < 12) { logged++; Log("cursor check: flags=%lu hCursor=%p clipped=%d", ci.flags, (void*)ci.hCursor, (int)clipped); }
+    return hidden || clipped;
 }
 
 static bool HotMatch(WPARAM vk) {
@@ -174,7 +183,11 @@ static LRESULT CALLBACK HookProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_INPUT:
             return DefWindowProcW(h, m, w, l);
         }
-    } else if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && g_hdr && HotMatch(w) && HostAlive()) {
+    } else if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && g_hdr && w == g_hdr->hotVk) {
+        static int klog = 0;
+        if (klog++ < 10) Log("hotkey vk=%u seen, match=%d alive=%d", (unsigned)w, (int)HotMatch(w), (int)HostAlive());
+    }
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && !Active() && g_hdr && HotMatch(w) && HostAlive()) {
         // only when the game has the mouse grabbed (no chat / inventory / menu open), so typing the key still works
         if (!(l & (1 << 30)) && CursorHidden()) { Push(6); return 0; }
     }
