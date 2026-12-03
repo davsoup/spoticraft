@@ -12,7 +12,6 @@ namespace SpotiCraftOverlay
     /// </summary>
     sealed class OverlayForm : Form
     {
-        const int HOTKEY_ID = 0x5C01;
         const uint DIM = 0x50000000; // premultiplied black at ~31 %
 
         readonly Controller c;
@@ -22,9 +21,7 @@ namespace SpotiCraftOverlay
         bool fullDirty = true;
         bool interactive;
         bool dialogOpen;
-        bool hotkeyRegistered;
         readonly Timer timer = new Timer();
-        readonly Stopwatch topmostClock = Stopwatch.StartNew();
 
         // panel geometry from the last frame (units)
         bool panelFull;
@@ -52,10 +49,9 @@ namespace SpotiCraftOverlay
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             Text = "SpotiCraft Overlay";
-            Bounds = SystemInformation.VirtualScreen;
+            Bounds = new Rectangle(-32000, -32000, 64, 64); // never visible: the HUD is drawn inside Minecraft
             KeyPreview = true;
             timer.Tick += (s, e) => Frame();
-            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => BeginInvoke((Action)Resized);
         }
 
         protected override CreateParams CreateParams
@@ -91,17 +87,17 @@ namespace SpotiCraftOverlay
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             timer.Stop();
-            if (hotkeyRegistered) Native.UnregisterHotKey(Handle, HOTKEY_ID);
             if (surf != null) surf.Dispose();
             base.OnFormClosed(e);
         }
 
         void Resized()
         {
-            Bounds = SystemInformation.VirtualScreen; // every monitor
+            if (game == null) return;
             if (surf != null) surf.Dispose();
-            surf = new Surface(Width, Height);
+            surf = new Surface(game.ClientW, game.ClientH);
             fullDirty = true;
+            prevBounds = Rectangle.Empty;
             EnsureOnScreen();
         }
 
@@ -110,28 +106,58 @@ namespace SpotiCraftOverlay
         {
             OverlayConfig cfg = c.Config;
             var probe = new Rectangle(cfg.hudX, cfg.hudY, 60, 30);
-            foreach (Screen sc in Screen.AllScreens) if (sc.Bounds.IntersectsWith(probe)) return;
-            Rectangle p = Screen.PrimaryScreen.Bounds;
-            cfg.hudX = p.X + 24;
-            cfg.hudY = p.Y + 80;
+            if (surf != null && new Rectangle(0, 0, surf.W, surf.H).IntersectsWith(probe)) return;
+            cfg.hudX = 24;
+            cfg.hudY = 80;
             c.Save();
         }
 
         /// <summary>Monitor holding most of the card, in units relative to the overlay.</summary>
         RectangleF CardMonitorUnits()
         {
-            RectangleF r = panelRect;
-            var desk = new Point((int)((r.X + r.Width / 2) * hud.U) + Left, (int)((r.Y + r.Height / 2) * hud.U) + Top);
-            Rectangle m = Screen.FromPoint(desk).Bounds;
-            return new RectangleF((m.X - Left) / hud.U, (m.Y - Top) / hud.U, m.Width / hud.U, m.Height / hud.U);
+            return new RectangleF(0, 0, surf.W / hud.U, surf.H / hud.U);
         }
 
         float UnitScale()
         {
-            float dpi = 96;
-            try { dpi = Native.GetDpiForWindow(Handle); } catch (Exception) { }
-            if (dpi <= 0) dpi = 96;
-            return c.Config.uiScale * dpi / 96f;
+            return c.Config.uiScale * Math.Max(0.6f, (surf != null ? surf.H : 1080) / 1080f);
+        }
+
+        // ------------------------------------------------------------ game link
+
+        GameLink game;
+        const int Ox = 0, Oy = 0;
+
+        public bool HasGame { get { return game != null; } }
+
+        public void AttachGame(GameLink g)
+        {
+            game = g;
+            interactive = false;
+            RegisterHotkey();
+            Resized();
+            c.SetStatus("Hooked into Minecraft - press " + c.Config.hotkey + " in game", 5000);
+        }
+
+        public void DetachGame()
+        {
+            game = null;
+            interactive = false;
+            if (surf != null) { surf.Dispose(); surf = null; }
+        }
+
+        public void GameEvent(int t, int a, int b, int cc)
+        {
+            switch (t)
+            {
+                case 1: OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, a, b, 0)); break;
+                case 2: OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, a, b, 0)); break;
+                case 3: OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, a, b, 0)); break;
+                case 4: OnMouseWheel(new MouseEventArgs(MouseButtons.None, 0, a, b, cc)); break;
+                case 5: OnKeyDown(new KeyEventArgs((Keys)a)); break;
+                case 6: SetInteractive(!interactive); break;
+                case 7: SetInteractive(false); break;
+            }
         }
 
         // ------------------------------------------------------------ hotkey
@@ -140,16 +166,15 @@ namespace SpotiCraftOverlay
 
         public void RegisterHotkey()
         {
-            if (hotkeyRegistered) { Native.UnregisterHotKey(Handle, HOTKEY_ID); hotkeyRegistered = false; }
-            if (!c.Config.hotkeyEnabled) return;
+            if (game == null) return;
             uint mods, vk;
-            if (!ParseHotkey(c.Config.hotkey, out mods, out vk))
+            if (!c.Config.hotkeyEnabled || !ParseHotkey(c.Config.hotkey, out mods, out vk))
             {
-                c.SetStatus("Unknown hotkey \"" + c.Config.hotkey + "\" in settings", 6000);
+                if (c.Config.hotkeyEnabled) c.SetStatus("Unknown hotkey \"" + c.Config.hotkey + "\" in settings", 6000);
+                game.SetHotkey(0, 0, false);
                 return;
             }
-            hotkeyRegistered = Native.RegisterHotKey(Handle, HOTKEY_ID, mods | Native.MOD_NOREPEAT, vk);
-            if (!hotkeyRegistered) c.SetStatus("Hotkey " + c.Config.hotkey + " is taken by another app", 6000);
+            game.SetHotkey(vk, mods, true);
         }
 
         public static bool ParseHotkey(string s, out uint mods, out uint vk)
@@ -176,74 +201,40 @@ namespace SpotiCraftOverlay
             return vk != 0;
         }
 
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == Native.WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
-            {
-                SetInteractive(!interactive);
-                return;
-            }
-            if (m.Msg == Native.WM_MOUSEACTIVATE && !interactive)
-            {
-                m.Result = new IntPtr(Native.MA_NOACTIVATE);
-                return;
-            }
-            base.WndProc(ref m);
-        }
-
         // ------------------------------------------------------------ interactive mode
 
         public bool Interactive { get { return interactive; } }
 
         public void SetInteractive(bool on)
         {
+            if (game == null) on = false;
             if (interactive == on) return;
             interactive = on;
             drag = NONE;
-            int ex = Native.GetExStyle(Handle);
-            if (on) ex &= ~(Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE);
-            else ex |= Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE;
-            Native.SetExStyle(Handle, ex);
             fullDirty = true;
-            if (on)
-            {
-                Activate();
-                Native.SetForegroundWindow(Handle);
-                Focus();
-            }
-            else
-            {
-                Cursor = Cursors.Default;
-                c.Save();
-            }
-            Frame();
+            if (game != null) game.Interactive = on;
+            if (!on) c.Save();
+            if (surf != null) Frame();
             var h = InteractiveChanged;
             if (h != null) h();
-        }
-
-        protected override void OnDeactivate(EventArgs e)
-        {
-            base.OnDeactivate(e);
-            if (interactive && !dialogOpen) SetInteractive(false); // clicked into another app
         }
 
         // ------------------------------------------------------------ frame
 
         void Frame()
         {
-            if (surf == null) return;
+            if (game != null)
+            {
+                game.Poll(this);
+                if (game == null) return;
+                if (surf == null || surf.W != game.ClientW || surf.H != game.ClientH) Resized();
+            }
+            if (surf == null || game == null) return;
             OverlayConfig baseCfg = c.Config;
             BeatAudio.Update(baseCfg);
             c.Poll();
             AlbumArt dead;
             while (c.ToRelease.TryDequeue(out dead)) dead.Dispose();
-
-            if (topmostClock.ElapsedMilliseconds > 2000)
-            {
-                topmostClock.Restart();
-                Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-            }
 
             uint clear = interactive ? DIM : 0u;
             Graphics g = surf.G;
@@ -251,7 +242,7 @@ namespace SpotiCraftOverlay
             else if (!prevBounds.IsEmpty) surf.Clear(prevBounds, clear);
 
             float u = UnitScale();
-            hud.Begin(g, u, Left, Top);
+            hud.Begin(g, u, Ox, Oy);
             g.ResetClip();
             try
             {
@@ -269,7 +260,8 @@ namespace SpotiCraftOverlay
             else if (prevBounds.IsEmpty) dirty = nb;
             else if (nb.IsEmpty) dirty = prevBounds;
             else dirty = Rectangle.Union(prevBounds, nb);
-            if (!dirty.IsEmpty) surf.Present(Handle, Location, dirty);
+            Rectangle draw = interactive ? new Rectangle(0, 0, surf.W, surf.H) : nb;
+            game.Present(surf, dirty, draw);
             prevBounds = nb;
             fullDirty = false;
         }
@@ -284,7 +276,7 @@ namespace SpotiCraftOverlay
             // beat links are applied to a copy; interactive mode draws the real settings so dragging stays exact
             OverlayConfig cfg = interactive ? baseCfg : Mod.Apply(baseCfg, art);
             PlaybackState s = c.State;
-            float x = (cfg.hudX - Left) / hud.U, y = (cfg.hudY - Top) / hud.U;
+            float x = (cfg.hudX - Ox) / hud.U, y = (cfg.hudY - Oy) / hud.U;
             float bottom = y;
             float w = Hud.BLOCK_W;
             bool full = false;
@@ -438,7 +430,7 @@ namespace SpotiCraftOverlay
             PlaybackState s = c.State;
             PointF m = ToUnits(e.Location);
             mouse = m;
-            float x = (cfg.hudX - Left) / hud.U, w = CtlW, hw = HalfW, x2 = x + hw + BTN_GAP;
+            float x = (cfg.hudX - Ox) / hud.U, w = CtlW, hw = HalfW, x2 = x + hw + BTN_GAP;
 
             int k = CornerAt(m);
             if (k >= 0)
@@ -498,7 +490,7 @@ namespace SpotiCraftOverlay
             {
                 drag = MOVE;
                 offX = m.X - x;
-                offY = m.Y - (cfg.hudY - Top) / hud.U;
+                offY = m.Y - (cfg.hudY - Oy) / hud.U;
             }
         }
 
@@ -520,10 +512,10 @@ namespace SpotiCraftOverlay
                 case MOVE:
                 {
                     int nx = (int)Math.Round((m.X - offX) * hud.U), ny = (int)Math.Round((m.Y - offY) * hud.U);
-                    nx = Math.Max(-(int)(panelRect.Width * hud.U) + 40, Math.Min(Width - 40, nx));
-                    ny = Math.Max(0, Math.Min(Height - 40, ny));
-                    cfg.hudX = nx + Left; // stored in desktop pixels
-                    cfg.hudY = ny + Top;
+                    nx = Math.Max(-(int)(panelRect.Width * hud.U) + 40, Math.Min(surf.W - 40, nx));
+                    ny = Math.Max(0, Math.Min(surf.H - 40, ny));
+                    cfg.hudX = nx + Ox; // stored in desktop pixels
+                    cfg.hudY = ny + Oy;
                     break;
                 }
                 case RESIZE:
@@ -535,8 +527,8 @@ namespace SpotiCraftOverlay
                     float nw = L.W * cfg.hudScale, nh = L.H * cfg.hudScale;
                     float left = corner % 2 == 1 ? anchorX : anchorX - nw;
                     float top = corner >= 2 ? anchorY : anchorY - nh;
-                    cfg.hudX = (int)Math.Round(left * hud.U) + Left;
-                    cfg.hudY = (int)Math.Round(top * hud.U) + Top;
+                    cfg.hudX = (int)Math.Round(left * hud.U) + Ox;
+                    cfg.hudY = (int)Math.Round(top * hud.U) + Oy;
                     break;
                 }
                 case SEEK:
@@ -544,7 +536,7 @@ namespace SpotiCraftOverlay
                     break;
                 case VOL:
                 {
-                    float x = (cfg.hudX - Left) / hud.U;
+                    float x = (cfg.hudX - Ox) / hud.U;
                     volPct = VolAt(m.X, x, CtlW);
                     long now = Controller.Now();
                     if (now - lastVolSend > 150)
@@ -629,11 +621,7 @@ namespace SpotiCraftOverlay
             finally
             {
                 dialogOpen = false;
-                if (interactive)
-                {
-                    Activate();
-                    Native.SetForegroundWindow(Handle);
-                }
+
             }
         }
     }

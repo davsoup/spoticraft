@@ -5,8 +5,8 @@
     <TargetFramework>net48</TargetFramework>
     <AssemblyName>SpotiCraftOverlay</AssemblyName>
     <RootNamespace>SpotiCraftOverlay</RootNamespace>
-    <Version>0.1.1</Version>
-    <Product>SpotiCraft Overlay</Product>
+    <Version>0.2.0</Version>
+    <Product>SpotiCraft HUD</Product>
     <LangVersion>7.3</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PlatformTarget>AnyCPU</PlatformTarget>
@@ -17,6 +17,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('hook\out\spotihook.dll')">
+    <EmbeddedResource Include="hook\out\spotihook.dll" LogicalName="spotihook.dll" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="System.Drawing" />

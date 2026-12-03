@@ -10,7 +10,7 @@ namespace SpotiCraftOverlay
 {
     static class Program
     {
-        public const string Version = "0.1.1";
+        public const string Version = "0.2.0";
 
         [STAThread]
         static void Main()
@@ -38,6 +38,7 @@ namespace SpotiCraftOverlay
     {
         readonly Controller c;
         readonly OverlayForm overlay;
+        readonly GameWatcher watcher;
         readonly NotifyIcon tray;
         readonly ToolStripMenuItem controlsItem, hotkeyItem, loginItem;
 
@@ -89,7 +90,7 @@ namespace SpotiCraftOverlay
             tray = new NotifyIcon
             {
                 Icon = MakeIcon(),
-                Text = "SpotiCraft Overlay " + Program.Version,
+                Text = "SpotiCraft HUD " + Program.Version,
                 ContextMenuStrip = menu,
                 Visible = true
             };
@@ -99,11 +100,14 @@ namespace SpotiCraftOverlay
             };
             overlay.FormClosed += (s, e) => ExitThread();
             overlay.Show();
+            watcher = new GameWatcher(overlay, c);
+            watcher.StatusChanged += () => { tray.Text = Trunc("SpotiCraft HUD - " + watcher.Status); };
+            watcher.Start();
 
             if (c.NeedsClientId || !c.HasLogin)
             {
-                tray.ShowBalloonTip(6000, "SpotiCraft Overlay",
-                    "Press " + c.Config.hotkey + " (or click this icon) to connect Spotify.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(6000, "SpotiCraft HUD",
+                    "Open Minecraft, then press " + c.Config.hotkey + " in game to connect Spotify.", ToolTipIcon.Info);
             }
         }
 
@@ -111,6 +115,8 @@ namespace SpotiCraftOverlay
         /// Runs an action shortly after the tray click/menu has finished, so the focus change from the closing
         /// menu doesn't immediately knock the overlay out of interactive mode.
         /// </summary>
+        static string Trunc(string t) { return t.Length > 60 ? t.Substring(0, 60) : t; }
+
         static void Later(Action a)
         {
             var t = new System.Windows.Forms.Timer { Interval = 150 };

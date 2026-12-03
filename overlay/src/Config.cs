@@ -46,7 +46,7 @@ namespace SpotiCraftOverlay
         public int fps = 60;
 
         // ---- same as the mod
-        public string clientId = "";
+        public string clientId = "4e9ad217dbb843c091d4263c0babd1a7";
         public int redirectPort = 8888;
         public int volumeStep = 5;
         public int seekStepSeconds = 10;
@@ -234,7 +234,7 @@ namespace SpotiCraftOverlay
 
         public void Clamp()
         {
-            if (clientId == null) clientId = "";
+            if (string.IsNullOrWhiteSpace(clientId)) clientId = "4e9ad217dbb843c091d4263c0babd1a7";
             if (hotkey == null) hotkey = "P";
             if (links == null) links = new List<Link>();
             links.RemoveAll(l => l == null || string.IsNullOrEmpty(l.param));

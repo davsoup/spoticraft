@@ -5,3 +5,5 @@ testbin/
 renders/
 tests/bin/
 tests/obj/
+hook/minhook/
+hook/out/

@@ -41,6 +41,15 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build hook DLL
+        shell: cmd
+        run: |
+          git clone --depth 1 --branch v1.3.4 https://github.com/TsudaKageyu/minhook.git hook\minhook
+          mkdir hook\out
+          cl /nologo /LD /O2 /MT /EHsc /Ihook\minhook\include hook\spotihook.cpp hook\minhook\src\buffer.c hook\minhook\src\hook.c hook\minhook\src\trampoline.c hook\minhook\src\hde\hde64.c /Fohook\out\ /Fehook\out\spotihook.dll /link opengl32.lib user32.lib gdi32.lib
       - name: Build exe
         run: dotnet build SpotiCraftOverlay.csproj -c Release -o out
       - name: Test (logic + offscreen renders)
@@ -62,4 +71,4 @@ jobs:
           gh release delete "overlay-v$V" --yes --cleanup-tag 2>/dev/null || true
           powershell -NoProfile -Command "Compress-Archive -Force -Path out/SpotiCraftOverlay.exe -DestinationPath out/SpotiCraftOverlay.zip"
           gh release create "overlay-v$V" out/SpotiCraftOverlay.exe out/SpotiCraftOverlay.zip --title "SpotiCraft Overlay $V" --latest=false \
-            --notes "Windows overlay version of the Spotify HUD. Download SpotiCraftOverlay.exe and run it (needs Windows 10/11). Built automatically from $GITHUB_SHA."
+            --notes "SpotiCraft HUD: run the exe, open Minecraft, press P in game. Built automatically from $GITHUB_SHA."
