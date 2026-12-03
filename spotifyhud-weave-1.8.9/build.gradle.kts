@@ -21,10 +21,10 @@ repositories {
 }
 
 dependencies {
-    implementation("net.weavemc:loader:1.3.3")
-    implementation("net.weavemc:internals:1.3.3")
-    implementation("net.weavemc.api:api:1.3.3")
-    implementation("net.weavemc.api:api-v1_8:1.3.3")
+    implementation("net.weavemc:loader:1.4.1")
+    implementation("net.weavemc:internals:1.4.1")
+    implementation("net.weavemc.api:api:1.4.1")
+    implementation("net.weavemc.api:api-v1_8:1.4.1")
 }
 
 java {
