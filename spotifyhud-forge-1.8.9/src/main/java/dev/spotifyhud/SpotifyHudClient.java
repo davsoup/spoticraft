@@ -50,10 +50,10 @@ public final class SpotifyHudClient {
     volatile int panelW = HudPanel.BLOCK_W;
     static volatile long forceShowUntil = 0;
     // browser data
-    volatile java.util.List<SpotifyApi.Item> queueItems = java.util.java.util.Collections.emptyList();
-    volatile java.util.List<SpotifyApi.Item> playlistItems = java.util.java.util.Collections.emptyList();
-    volatile java.util.List<SpotifyApi.Item> likedItems = java.util.java.util.Collections.emptyList();
-    volatile java.util.List<SpotifyApi.Item> searchItems = java.util.java.util.Collections.emptyList();
+    volatile java.util.List<SpotifyApi.Item> queueItems = java.util.Collections.emptyList();
+    volatile java.util.List<SpotifyApi.Item> playlistItems = java.util.Collections.emptyList();
+    volatile java.util.List<SpotifyApi.Item> likedItems = java.util.Collections.emptyList();
+    volatile java.util.List<SpotifyApi.Item> searchItems = java.util.Collections.emptyList();
     volatile boolean browserLoading = false;
     volatile String browserNote = "";
     volatile boolean needsScopes = false;
@@ -569,7 +569,7 @@ default: list = a.getLiked(); break;
         setStatus("Queued: " + it.name(), 3000);
         run(() -> {
             a.queueTrack(it.uri());
-            queueItems = java.util.java.util.Collections.emptyList(); // reload next time the queue tab opens
+            queueItems = java.util.Collections.emptyList(); // reload next time the queue tab opens
         });
     }
 

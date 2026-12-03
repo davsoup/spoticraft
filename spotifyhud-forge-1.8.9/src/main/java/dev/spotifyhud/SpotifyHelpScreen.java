@@ -1,6 +1,7 @@
 package dev.spotifyhud;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
 
 /** Step-by-step guide: /spotify help, or the Help button on the P screen. */
 public final class SpotifyHelpScreen extends BaseScreen {

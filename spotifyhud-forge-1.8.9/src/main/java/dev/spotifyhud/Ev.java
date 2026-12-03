@@ -1,7 +1,7 @@
 package dev.spotifyhud;
 
 /** Mouse event (x, y, button) shared by the screens. */
-static final class Ev {
+final class Ev {
     public final double x;
     public final double y;
     public final int button;

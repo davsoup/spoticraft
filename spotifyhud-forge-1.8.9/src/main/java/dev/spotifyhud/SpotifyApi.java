@@ -211,7 +211,7 @@ public final class SpotifyApi {
     public void playTrack(String uri) throws IOException, InterruptedException, SpotifyException {
         JsonObject b = new JsonObject();
         JsonArray uris = new JsonArray();
-        uris.add(uri);
+        uris.add(new com.google.gson.JsonPrimitive(uri));
         b.add("uris", uris);
         commandBody("PUT", "/me/player/play", b.toString());
     }
