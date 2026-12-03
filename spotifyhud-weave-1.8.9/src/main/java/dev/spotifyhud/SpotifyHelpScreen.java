@@ -148,7 +148,7 @@ public final class SpotifyHelpScreen extends BaseScreen {
     }
 
     @Override
-    public void mouseClicked(int mx, int my, int button) throws java.io.IOException {
+    public void mouseClicked(int mx, int my, int button) {
         int x = x0(), by = btnY();
         if (in(mx, my, x + 10, by, 70, BTN_H)) {
             if (page > 0) page--;
@@ -162,7 +162,7 @@ public final class SpotifyHelpScreen extends BaseScreen {
     }
 
     @Override
-    protected void keyTyped(char c, int key) throws java.io.IOException {
+    protected void keyTyped(char c, int key) {
         if (key == 205 && page < PAGES.length - 1) { // right arrow
             page++;
         } else if (key == 203 && page > 0) { // left arrow

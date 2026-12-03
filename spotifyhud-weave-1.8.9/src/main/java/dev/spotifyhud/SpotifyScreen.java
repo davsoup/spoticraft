@@ -126,7 +126,7 @@ public final class SpotifyScreen extends BaseScreen {
     }
 
     @Override
-    public void mouseClicked(int ex, int ey, int btn) throws java.io.IOException {
+    public void mouseClicked(int ex, int ey, int btn) {
         if (!clicked(new Ev(ex, ey, btn), false)) super.mouseClicked(ex, ey, btn);
     }
 
