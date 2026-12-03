@@ -172,10 +172,14 @@ static LRESULT CALLBACK HookProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
-            if (HotMatch(w)) { if (!(l & (1 << 30))) Push(6); }
+            // a plain-letter hotkey must stay typeable (search box): the host closes on it when no field has focus
+            if (HotMatch(w) && g_hdr->hotMods != 0) { if (!(l & (1 << 30))) Push(6); }
             else Push(5, (int)w);
             return 0;
-        case WM_CHAR: case WM_SYSCHAR: case WM_DEADCHAR: case WM_UNICHAR:
+        case WM_CHAR:
+            if (w >= 32 && w != 127) Push(8, (int)w);
+            return 0;
+        case WM_SYSCHAR: case WM_DEADCHAR: case WM_UNICHAR:
             return 0;
         case WM_SETCURSOR:
             SetCursor(LoadCursor(nullptr, IDC_ARROW));

@@ -13,7 +13,7 @@ namespace SpotiCraftOverlay
     /// (the mod's GUI pixels); the overlay maps units to screen pixels with uiScale. The block card has its own
     /// size on top of that (hudScale).
     /// </summary>
-    sealed class Hud
+    sealed partial class Hud
     {
         public const int BLOCK_W = 224, PAD = 8, ART = 64, GAP = 10, BAR_H = 4;
         const int WHITE = unchecked((int)0xFFFFFFFF), GREEN = unchecked((int)0xFF1DB954);
@@ -81,9 +81,13 @@ namespace SpotiCraftOverlay
 
         // ------------------------------------------------------------ layout
 
+        public const int CD_W = 150;
+
         public sealed class Layout
         {
-            public float W, H, ArtX, ArtY, ArtS, Tx, Tw, TitleY, ArtistY, BarY, TimeY, Ts, As;
+            public float W, H, ArtX, ArtY, ArtS, Tx, Tw, TitleY, ArtistY, BarY, TimeY, Ts, As, TextTop, BadgeY;
+            public int Style;
+            public bool Text = true;
         }
 
         public static Layout GetLayout(OverlayConfig cfg)
@@ -92,6 +96,29 @@ namespace SpotiCraftOverlay
             float az = 1f + (ts - 1f) * 0.6f;
             float titleH = (float)Math.Ceiling(9 * ts), artistH = (float)Math.Ceiling(9 * az);
             float content = titleH + 2 + artistH + 6 + BAR_H + 3 + 9;
+            if (cfg.style != 0)
+            {
+                float d = Math.Max(40, Math.Min(220, cfg.DSize()));
+                if (!cfg.DText())
+                {
+                    float w0 = d + 8;
+                    return new Layout
+                    {
+                        Style = 1, Text = false, W = w0, H = 4 + d + 4 + (cfg.modeIndicators ? 13 : 0), ArtX = 4, ArtY = 4,
+                        ArtS = d, Tx = 0, Tw = w0, Ts = ts, As = az, TextTop = 0, BadgeY = 4 + d + 4
+                    };
+                }
+                float w = Math.Max(CD_W, d + 8);
+                float titleY = 4 + d + 8;
+                float artistY2 = titleY + titleH + 2;
+                float barY2 = artistY2 + artistH + 6;
+                return new Layout
+                {
+                    Style = 1, Text = true, W = w, H = titleY + content + 5, ArtX = (w - d) / 2, ArtY = 4, ArtS = d,
+                    Tx = (w - CD_W) / 2 + 6, Tw = CD_W - 12, TitleY = titleY, ArtistY = artistY2, BarY = barY2,
+                    TimeY = barY2 + BAR_H + 3, Ts = ts, As = az, TextTop = titleY - 4, BadgeY = -1
+                };
+            }
             float h = Math.Max(ART + 2 * PAD, content + 2 * PAD);
             float top = (h - content) / 2;
             float artistY = top + titleH + 2;
@@ -99,13 +126,18 @@ namespace SpotiCraftOverlay
             float tx = PAD + ART + GAP;
             return new Layout
             {
-                W = BLOCK_W, H = h, ArtX = PAD + cfg.artOffX, ArtY = (h - ART) / 2 + cfg.artOffY, ArtS = ART,
+                Style = 0, Text = true, W = BLOCK_W, H = h, ArtX = PAD + cfg.artOffX, ArtY = (h - ART) / 2 + cfg.artOffY, ArtS = ART,
                 Tx = tx, Tw = BLOCK_W - tx - PAD, TitleY = top, ArtistY = artistY, BarY = barY,
                 TimeY = barY + BAR_H + 3, Ts = ts, As = az
             };
         }
 
-        public static float ScaleOf(OverlayConfig cfg) { return Math.Max(0.5f, Math.Min(3f, cfg.hudScale)); }
+        /// <summary>Scale applied to the whole block card (the CD / record resizes only its disc).</summary>
+        public static float ScaleOf(OverlayConfig cfg)
+        {
+            if (cfg.style != 0) return 1f;
+            return Math.Max(0.5f, Math.Min(3f, cfg.hudScale));
+        }
 
         /// <summary>Card rectangle in units: x, y (from hudX/hudY), w, h.</summary>
         public RectangleF CardRect(OverlayConfig cfg)
@@ -143,10 +175,14 @@ namespace SpotiCraftOverlay
             RectangleF R = CardRect(cfg);
             int accent = Accent(art);
             int glowRgb = (cfg.glowColor < 0 ? accent : cfg.glowColor) & 0xFFFFFF;
-            if (cfg.glow && cfg.glowStrength > 0) DrawGlow(cfg, R, glowRgb);
+            if (cfg.glow && cfg.glowStrength > 0)
+            {
+                if (cfg.style != 0) DrawGlowRadial(cfg, R, glowRgb);
+                else DrawGlow(cfg, R, glowRgb);
+            }
             Mark(R.X, R.Y, R.Width, R.Height);
 
-            if (oldS != null && p < 1)
+            if (oldS != null && p < 1 && cfg.style == 0)
             {
                 double e = 1 - Math.Pow(1 - p, 3);
                 GraphicsState st = G.Save();
@@ -170,11 +206,26 @@ namespace SpotiCraftOverlay
             double t = cfg.motion ? Seconds : 0.0;
             GraphicsState st = G.Save();
             G.TranslateTransform(R.X, R.Y);
-            float sc = ScaleOf(cfg);
-            G.ScaleTransform(sc, sc);
-            float r = BlockRadius(cfg) / sc;
-            DrawBox(art, 0, 0, L.W, L.H, r, cfg.bgMode, cfg, 0xE6, cfg.bgDarkness, t);
-            Content(cfg, s, art, L, interactive, progOv);
+            if (L.Style == 0)
+            {
+                float sc = ScaleOf(cfg);
+                G.ScaleTransform(sc, sc);
+                float r = BlockRadius(cfg) / sc;
+                DrawBox(art, 0, 0, L.W, L.H, r, cfg.bgMode, cfg, 0xE6, cfg.bgDarkness, t);
+                Content(cfg, s, art, L, interactive, progOv);
+            }
+            else
+            {
+                if (cfg.style == 2) DrawVinyl(cfg, s, art, L, progOv);
+                else DrawDisc(art, L);
+                if (L.Text)
+                {
+                    float px = (L.W - CD_W) / 2, py = L.TextTop, ph = L.H - L.TextTop;
+                    DrawBox(art, px, py, CD_W, ph, cfg.rounded ? 4 : 0, cfg.DBox(), cfg, 0xB0, cfg.DDark(), t);
+                    Content(cfg, s, art, L, interactive, progOv);
+                }
+                else if (cfg.modeIndicators) Badges(s, false, L.W / 2, L.BadgeY);
+            }
             G.Restore(st);
         }
 
@@ -183,7 +234,7 @@ namespace SpotiCraftOverlay
             int accent = Accent(art);
             int textRgb = (cfg.textColor < 0 ? accent : cfg.textColor) & 0xFFFFFF;
             int barRgb = (cfg.barColor < 0 ? accent : cfg.barColor) & 0xFFFFFF;
-            DrawArtSquare(art, L.ArtX, L.ArtY, L.ArtS);
+            if (L.Style == 0) DrawArtSquare(art, L.ArtX, L.ArtY, L.ArtS);
 
             int align = cfg.TextAlign();
             int titleCol = unchecked((int)0xFF000000) | textRgb;
@@ -229,7 +280,7 @@ namespace SpotiCraftOverlay
 
         // ------------------------------------------------------------ shapes
 
-        static GraphicsPath RoundPath(float x, float y, float w, float h, float r)
+        public static GraphicsPath RoundPath(float x, float y, float w, float h, float r)
         {
             var p = new GraphicsPath();
             r = Math.Max(0, Math.Min(r, Math.Min(w, h) / 2));
@@ -243,8 +294,18 @@ namespace SpotiCraftOverlay
             return p;
         }
 
+        /// <summary>Multiplies the alpha of everything drawn through FillRound/FillRect/Text (fade in/out).</summary>
+        public double AlphaMul = 1.0;
+
+        public static int MulA(int c, double f)
+        {
+            int a = (int)Math.Round(((c >> 24) & 0xFF) * Math.Max(0, Math.Min(1, f)));
+            return (a << 24) | (c & 0xFFFFFF);
+        }
+
         public void FillRound(float x, float y, float w, float h, int argb, float r)
         {
+            if (AlphaMul < 0.999) argb = MulA(argb, AlphaMul);
             using (var b = new SolidBrush(Color.FromArgb(argb)))
             {
                 if (r <= 0.01f) { G.FillRectangle(b, x, y, w, h); return; }
@@ -254,6 +315,7 @@ namespace SpotiCraftOverlay
 
         public void FillRect(float x, float y, float w, float h, int argb)
         {
+            if (AlphaMul < 0.999) argb = MulA(argb, AlphaMul);
             using (var b = new SolidBrush(Color.FromArgb(argb))) G.FillRectangle(b, x, y, w, h);
         }
 
@@ -539,6 +601,7 @@ namespace SpotiCraftOverlay
         public void Text(string s, float x, float y, int argb, bool shadow, float scale, bool bold)
         {
             if (string.IsNullOrEmpty(s)) return;
+            if (AlphaMul < 0.999) argb = MulA(argb, AlphaMul);
             Font f = FontFor(scale, bold);
             if (shadow)
             {
@@ -588,7 +651,7 @@ namespace SpotiCraftOverlay
             return s.Substring(0, end) + "...";
         }
 
-        static int Accent(AlbumArt art) { return art != null && art.Loaded ? art.Accent : WHITE; }
+        public static int Accent(AlbumArt art) { return art != null && art.Loaded ? art.Accent : WHITE; }
 
         public static string Fmt(long ms)
         {
@@ -601,6 +664,7 @@ namespace SpotiCraftOverlay
         public bool InBar(OverlayConfig cfg, float mx, float my)
         {
             Layout L = GetLayout(cfg);
+            if (!L.Text) return false;
             RectangleF R = CardRect(cfg);
             float sc = ScaleOf(cfg);
             return mx >= R.X + L.Tx * sc - 3 && mx <= R.X + (L.Tx + L.Tw) * sc + 3

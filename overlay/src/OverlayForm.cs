@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
@@ -10,7 +11,7 @@ namespace SpotiCraftOverlay
     /// click-through; the hotkey switches to interactive mode, where the screen dims and the card can be dragged,
     /// resized and controlled (port of SpotifyScreen.java).
     /// </summary>
-    sealed class OverlayForm : Form
+    sealed partial class OverlayForm : Form
     {
         const uint DIM = 0x50000000; // premultiplied black at ~31 %
 
@@ -27,18 +28,20 @@ namespace SpotiCraftOverlay
         bool panelFull;
         float panelBottom, panelW;
         RectangleF panelRect;
+        RectangleF peekRect;
+        int peekN;
 
-        // interaction
-        const int NONE = 0, MOVE = 1, SEEK = 2, VOL = 3, RESIZE = 4;
-        const float BTN_W = 26, BTN_H = 14, BTN_GAP = 6, PB_GAP = 4;
-        const int PB = 5;
+        // canvas interaction
+        const int NONE = 0, MOVE = 1, SEEK = 2, RESIZE = 4, PEEK = 5;
         int drag = NONE;
-        float offX, offY, anchorX, anchorY;
+        float offX, offY, anchorX, anchorY, startW, startScale;
+        int startSize;
         int corner;
         double seekFrac;
-        int volPct = -1;
-        long lastVolSend;
-        PointF mouse;
+        PointF pressPt;
+        bool peekMoved;
+        int peekRowDown = -1;
+        uint hotVkParsed;
 
         public event Action InteractiveChanged;
 
@@ -148,15 +151,17 @@ namespace SpotiCraftOverlay
 
         public void GameEvent(int t, int a, int b, int cc)
         {
+            if (ui == null) ui = new Ui(hud);
             switch (t)
             {
-                case 1: OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, a, b, 0)); break;
-                case 2: OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, a, b, 0)); break;
-                case 3: OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, a, b, 0)); break;
-                case 4: OnMouseWheel(new MouseEventArgs(MouseButtons.None, 0, a, b, cc)); break;
-                case 5: OnKeyDown(new KeyEventArgs((Keys)a)); break;
+                case 1: ui.Mx = a / hud.U; ui.My = b / hud.U; break;
+                case 2: ui.Mx = a / hud.U; ui.My = b / hud.U; ui.Down = true; ui.PressEdge = true; break;
+                case 3: ui.Mx = a / hud.U; ui.My = b / hud.U; ui.Down = false; ui.ReleaseEdge = true; break;
+                case 4: if (interactive) ui.WheelNotches += cc / 120f; break;
+                case 5: if (interactive) KeyDown(a); break;
                 case 6: SetInteractive(!interactive); break;
                 case 7: SetInteractive(false); break;
+                case 8: if (interactive && ui.FocusId != -1) ui.Typed.Append((char)a); break;
             }
         }
 
@@ -174,6 +179,7 @@ namespace SpotiCraftOverlay
                 game.SetHotkey(0, 0, false);
                 return;
             }
+            hotVkParsed = vk;
             game.SetHotkey(vk, mods, true);
         }
 
@@ -211,9 +217,11 @@ namespace SpotiCraftOverlay
             if (interactive == on) return;
             interactive = on;
             drag = NONE;
+            if (ui != null) ui.Reset();
+            linkMode = false;
             fullDirty = true;
             if (game != null) game.Interactive = on;
-            if (!on) c.Save();
+            if (!on) { c.Save(); needSave = false; }
             if (surf != null) Frame();
             var h = InteractiveChanged;
             if (h != null) h();
@@ -223,6 +231,7 @@ namespace SpotiCraftOverlay
 
         void Frame()
         {
+            if (ui == null) ui = new Ui(hud);
             if (game != null)
             {
                 game.Poll(this);
@@ -270,28 +279,38 @@ namespace SpotiCraftOverlay
         {
             bool show = baseCfg.showHud || interactive;
             panelFull = false;
+            peekN = 0;
+            c.EnsureLyrics();
             if (!show) return;
 
             AlbumArt art = c.Art;
             // beat links are applied to a copy; interactive mode draws the real settings so dragging stays exact
             OverlayConfig cfg = interactive ? baseCfg : Mod.Apply(baseCfg, art);
             PlaybackState s = c.State;
+            float sw = surf.W / hud.U, sh = surf.H / hud.U;
+            if (interactive)
+            {
+                ui.Begin(art);
+                CanvasInput(cfg, s);
+            }
             float x = (cfg.hudX - Ox) / hud.U, y = (cfg.hudY - Oy) / hud.U;
             float bottom = y;
             float w = Hud.BLOCK_W;
             bool full = false;
 
+            if (s.Active && !c.NeedsClientId) hud.Ambient(cfg, art, sw, sh);
+
             if (c.NeedsClientId)
             {
                 bottom = hud.Message(x, y, "SpotiCraft Overlay", "No Spotify clientId yet",
-                    interactive ? "Click \"Set Spotify clientId\" below" : "Press " + HotkeyLabel + " to set it up");
+                    interactive ? "Use the button below to set it" : "Press " + HotkeyLabel + " to set it up");
             }
             else if (!c.HasLogin)
             {
                 bottom = c.LoginInProgress
                     ? hud.Message(x, y, "SpotiCraft Overlay", "Waiting for browser login...")
                     : hud.Message(x, y, "SpotiCraft Overlay",
-                        interactive ? "Click \"Log in to Spotify\" below" : "Press " + HotkeyLabel + ", then log in to Spotify");
+                        interactive ? "Log in with the button below" : "Press " + HotkeyLabel + ", then log in to Spotify");
             }
             else if (!s.Active)
             {
@@ -329,274 +348,205 @@ namespace SpotiCraftOverlay
             panelBottom = bottom;
             panelW = w;
 
-            float below = bottom + (interactive ? RowsHeight() + 4 : 3);
+            if (full)
+            {
+                c.RefreshQueueIfNeeded(interactive);
+                if (cfg.queuePeek && (interactive || cfg.queuePeekHud))
+                {
+                    List<Item> q = c.QueueItems;
+                    peekN = Math.Min(q.Count, cfg.queuePeekCount);
+                    if (peekN > 0)
+                    {
+                        peekRect = hud.PeekRect(cfg, peekN, panelRect, interactive, sw);
+                        hud.PeekHover = interactive && !ui.OverPanel && drag == NONE ? Hud.PeekRow(cfg, peekN, peekRect, ui.Mx, ui.My) : -1;
+                        var keep = new HashSet<string>();
+                        for (int i = 0; i < peekN; i++) keep.Add(q[i].Art);
+                        c.Covers.Retain(keep);
+                        hud.Peek(cfg, art, q, c.Covers, peekRect);
+                    }
+                }
+            }
+
+            float below = bottom + (interactive ? DockHeight + 4 : 3);
             string st = c.Status;
             if (st.Length > 0 && (bottom > y || interactive))
             {
                 hud.Status(st, x, below);
                 below += 11;
             }
-            if (interactive) DrawControls(cfg, s, x, below);
-        }
 
-        // ------------------------------------------------------------ controls (unit space)
-
-        float RowY(int i) { return panelBottom + 4 + 18 * i; }
-        float CtlW { get { return Math.Max(panelW, 170); } }
-        float HalfW { get { return (CtlW - BTN_GAP) / 2; } }
-        int RowCount { get { return 5; } }
-        float RowsHeight() { return 18 * RowCount; }
-
-        float ButtonX(float px, int i)
-        {
-            float total = PB * BTN_W + (PB - 1) * PB_GAP;
-            return px + (CtlW - total) / 2 + i * (BTN_W + PB_GAP);
-        }
-
-        static bool In(PointF m, float x, float y, float w, float h)
-        {
-            return m.X >= x && m.X < x + w && m.Y >= y && m.Y < y + h;
-        }
-
-        static readonly string[] BgNames = { "Spill", "Solid", "None" };
-
-        void DrawControls(OverlayConfig cfg, PlaybackState s, float x, float below)
-        {
-            PointF m = mouse;
-            if (panelFull)
+            if (full && cfg.showLyrics && c.Lyrics.Status == Lyrics.READY)
             {
-                RectangleF r = panelRect;
-                hud.Handle(r.Left, r.Top);
-                hud.Handle(r.Right, r.Top);
-                hud.Handle(r.Left, r.Bottom);
-                hud.Handle(r.Right, r.Bottom);
-            }
-            float hw = HalfW, w = CtlW;
-            // row 0: volume / login / clientId
-            float r0 = RowY(0);
-            if (c.NeedsClientId) hud.Button("Set Spotify clientId", x, r0, w, BTN_H, In(m, x, r0, w, BTN_H));
-            else if (!c.HasLogin) hud.Button(c.LoginInProgress ? "Waiting for browser..." : "Log in to Spotify", x, r0, w, BTN_H, In(m, x, r0, w, BTN_H));
-            else if (panelFull && s.VolumeSupported) hud.VolumeRow(x, r0, w, drag == VOL ? volPct : s.VolumePercent);
-            // row 1: playback
-            if (panelFull)
-            {
-                float by = RowY(1);
-                string[] labels = { "Shf", "|<", s.Playing ? "||" : ">", ">|", s.Repeat == 2 ? "Rp1" : "Rpt" };
-                for (int i = 0; i < PB; i++)
+                long pm = drag == SEEK ? (long)(seekFrac * s.DurationMs) : s.LiveProgressMs();
+                Lyrics.Snap sn = c.Lyrics.At(pm);
+                string cur = sn.Cur;
+                if (cur.Length > 0 && sn.SinceCur > 10000 && sn.UntilNext > 3000) cur = ""; // long instrumental gap
+                string next = sn.Next;
+                double thr = cur.Length == 0 ? 2500 : 7000;
+                double nextFade = next.Length == 0 || sn.UntilNext == long.MaxValue ? 0 : Math.Max(0, Math.Min(1, (thr - sn.UntilNext) / 700.0));
+                double fill = -1;
+                if (cur.Length > 0)
                 {
-                    float bx = ButtonX(x, i);
-                    bool hover = In(m, bx, by, BTN_W, BTN_H);
-                    bool on = (i == 0 && s.Shuffle) || (i == 4 && s.Repeat != 0);
-                    if (i == 0 || i == 4) hud.Toggle(labels[i], bx, by, BTN_W, BTN_H, hover, on);
-                    else hud.Button(labels[i], bx, by, BTN_W, BTN_H, hover);
+                    long lineDur = sn.SinceCur + (sn.UntilNext == long.MaxValue ? 5000 : sn.UntilNext);
+                    double est = Math.Min(Math.Max(1200.0, cur.Length * 70.0), lineDur * 0.92);
+                    fill = Math.Max(0, Math.Min(1, sn.SinceCur / Math.Max(300.0, est)));
                 }
+                if (cur.Length > 0 || nextFade > 0)
+                    hud.LyricsBlock(cfg, art, sn, cur, next, nextFade, fill, x, w, cfg.alignLyrics, y, below);
             }
-            float r2 = RowY(2), r3 = RowY(3), r4 = RowY(4), x2 = x + hw + BTN_GAP;
-            hud.Toggle("HUD: " + (cfg.showHud ? "On" : "Off"), x, r2, hw, BTN_H, In(m, x, r2, hw, BTN_H), cfg.showHud);
-            hud.Toggle("Beat glow: " + (cfg.beatEnabled ? "On" : "Off"), x2, r2, hw, BTN_H, In(m, x2, r2, hw, BTN_H), cfg.beatEnabled);
-            hud.Toggle("Glow: " + (cfg.glow ? "On" : "Off"), x, r3, hw, BTN_H, In(m, x, r3, hw, BTN_H), cfg.glow);
-            hud.Button("Listen: " + (cfg.beatSource == 0 ? "Spotify" : "All audio"), x2, r3, hw, BTN_H, In(m, x2, r3, hw, BTN_H));
-            hud.Button("Background: " + BgNames[cfg.bgMode], x, r4, hw, BTN_H, In(m, x, r4, hw, BTN_H));
-            hud.Button(c.HasLogin ? "Log out" : "Close", x2, r4, hw, BTN_H, In(m, x2, r4, hw, BTN_H));
 
-            if (cfg.beatEnabled)
+            if (interactive)
             {
-                string b = "Beat: " + BeatAudio.Status;
-                b = hud.Fit(b, w + 60, 1f, false);
-                hud.Text(b, x, below, unchecked((int)0xFFB8F5C8), true, 1f, false);
-                hud.Mark(x, below, hud.Width(b, 1f, false) + 2, 11);
+                if (panelFull)
+                {
+                    RectangleF r = panelRect;
+                    hud.Handle(r.Left, r.Top);
+                    hud.Handle(r.Right, r.Top);
+                    hud.Handle(r.Left, r.Bottom);
+                    hud.Handle(r.Right, r.Bottom);
+                }
+                DrawDock(cfg, s, x, bottom + 4, sw, sh);
+                DrawWindows(sw, sh);
+                DrawHint(sw, sh);
+                if (needSave && !ui.Down) { c.Save(); needSave = false; }
+                ui.End();
             }
-            string hint = "Drag to move  ·  corners resize  ·  click bars to seek / set volume  ·  Space play/pause  ·  "
-                          + "←→ seek  ·  ↑↓ volume  ·  Esc or " + HotkeyLabel + " to close";
-            hud.Hint(hint, CardMonitorUnits());
         }
 
-        PointF ToUnits(Point p) { return new PointF(p.X / hud.U, p.Y / hud.U); }
+        // ------------------------------------------------------------ canvas input (card, seek, queue box)
 
-        int CornerAt(PointF m)
+        int CornerAt(float mx, float my)
         {
             if (!panelFull) return -1;
             RectangleF r = panelRect;
             float[] xs = { r.Left, r.Right, r.Left, r.Right }, ys = { r.Top, r.Top, r.Bottom, r.Bottom };
-            for (int i = 0; i < 4; i++) if (Math.Abs(m.X - xs[i]) <= 5 && Math.Abs(m.Y - ys[i]) <= 5) return i;
+            for (int i = 0; i < 4; i++) if (Math.Abs(mx - xs[i]) <= 5 && Math.Abs(my - ys[i]) <= 5) return i;
             return -1;
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        void CanvasInput(OverlayConfig cfg, PlaybackState s)
         {
-            base.OnMouseDown(e);
-            if (!interactive || e.Button != MouseButtons.Left) return;
-            OverlayConfig cfg = c.Config;
-            PlaybackState s = c.State;
-            PointF m = ToUnits(e.Location);
-            mouse = m;
-            float x = (cfg.hudX - Ox) / hud.U, w = CtlW, hw = HalfW, x2 = x + hw + BTN_GAP;
-
-            int k = CornerAt(m);
-            if (k >= 0)
+            float mx = ui.Mx, my = ui.My;
+            if (ui.Pressed && !ui.OverPanel && ui.ActiveId == -1)
             {
-                drag = RESIZE;
-                corner = k;
-                RectangleF r = panelRect;
-                anchorX = k % 2 == 1 ? r.Left : r.Right;
-                anchorY = k >= 2 ? r.Top : r.Bottom;
-                return;
-            }
-            float r0 = RowY(0);
-            if (In(m, x, r0, w, BTN_H))
-            {
-                if (c.NeedsClientId) { AskClientId(); return; }
-                if (!c.HasLogin) { c.StartLogin(); return; }
-                if (panelFull && s.VolumeSupported && m.X >= x + Hud.VOL_BAR_X - 3 && m.X <= x + w - Hud.VOL_RIGHT + 3)
+                pressPt = new PointF(mx, my);
+                int k = CornerAt(mx, my);
+                if (k >= 0)
                 {
-                    drag = VOL;
-                    volPct = VolAt(m.X, x, w);
-                    return;
+                    drag = RESIZE;
+                    corner = k;
+                    RectangleF r = panelRect;
+                    anchorX = k % 2 == 1 ? r.Left : r.Right;
+                    anchorY = k >= 2 ? r.Top : r.Bottom;
+                    startW = r.Width;
+                    startScale = cfg.hudScale;
+                    startSize = cfg.DSize();
                 }
-            }
-            if (panelFull)
-            {
-                float by = RowY(1);
-                for (int i = 0; i < PB; i++)
-                {
-                    if (!In(m, ButtonX(x, i), by, BTN_W, BTN_H)) continue;
-                    if (i == 0) c.ToggleShuffle();
-                    else if (i == 1) c.Skip(false);
-                    else if (i == 2) c.TogglePlay();
-                    else if (i == 3) c.Skip(true);
-                    else c.CycleRepeat();
-                    return;
-                }
-                if (hud.InBar(cfg, m.X, m.Y) && s.DurationMs > 0)
+                else if (panelFull && s.DurationMs > 0 && hud.InBar(cfg, mx, my))
                 {
                     drag = SEEK;
-                    seekFrac = hud.BarFrac(cfg, m.X);
-                    return;
+                    seekFrac = hud.BarFrac(cfg, mx);
+                }
+                else if (peekN > 0 && peekRect.Contains(mx, my))
+                {
+                    drag = PEEK;
+                    peekMoved = false;
+                    peekRowDown = Hud.PeekRow(cfg, peekN, peekRect, mx, my);
+                    offX = mx - peekRect.X;
+                    offY = my - peekRect.Y;
+                }
+                else if (panelRect.Contains(mx, my))
+                {
+                    drag = MOVE;
+                    offX = mx - (cfg.hudX - Ox) / hud.U;
+                    offY = my - (cfg.hudY - Oy) / hud.U;
                 }
             }
-            float r2 = RowY(2), r3 = RowY(3), r4 = RowY(4);
-            if (In(m, x, r2, hw, BTN_H)) { cfg.showHud = !cfg.showHud; c.Save(); return; }
-            if (In(m, x2, r2, hw, BTN_H)) { c.ToggleBeatGlow(); return; }
-            if (In(m, x, r3, hw, BTN_H)) { cfg.glow = !cfg.glow; c.Save(); return; }
-            if (In(m, x2, r3, hw, BTN_H)) { cfg.beatSource = 1 - cfg.beatSource; c.Save(); return; }
-            if (In(m, x, r4, hw, BTN_H)) { cfg.bgMode = (cfg.bgMode + 1) % 3; c.Save(); return; }
-            if (In(m, x2, r4, hw, BTN_H))
+
+            if (drag != NONE && (ui.Down || ui.Released))
             {
-                if (c.HasLogin) c.Logout();
-                else SetInteractive(false);
+                switch (drag)
+                {
+                    case MOVE:
+                    {
+                        int nx = (int)Math.Round((mx - offX) * hud.U), ny = (int)Math.Round((my - offY) * hud.U);
+                        nx = Math.Max(-(int)(panelRect.Width * hud.U) + 40, Math.Min(surf.W - 40, nx));
+                        ny = Math.Max(0, Math.Min(surf.H - 40, ny));
+                        cfg.hudX = nx + Ox;
+                        cfg.hudY = ny + Oy;
+                        break;
+                    }
+                    case RESIZE:
+                    {
+                        float ratio = Math.Abs(mx - anchorX) / Math.Max(1f, startW);
+                        if (cfg.style == 0) cfg.hudScale = (float)Math.Round(Math.Max(0.5f, Math.Min(3f, startScale * ratio)), 3);
+                        else
+                        {
+                            int ns = Math.Max(40, Math.Min(220, (int)Math.Round(startSize * ratio)));
+                            if (cfg.style == 2) cfg.vinylSize = ns; else cfg.cdSize = ns;
+                        }
+                        RectangleF nr = hud.CardRect(cfg);
+                        float left = corner % 2 == 1 ? anchorX : anchorX - nr.Width;
+                        float top = corner >= 2 ? anchorY : anchorY - nr.Height;
+                        cfg.hudX = (int)Math.Round(left * hud.U) + Ox;
+                        cfg.hudY = (int)Math.Round(top * hud.U) + Oy;
+                        break;
+                    }
+                    case SEEK:
+                        seekFrac = hud.BarFrac(cfg, mx);
+                        break;
+                    case PEEK:
+                    {
+                        if (!peekMoved && (Math.Abs(mx - pressPt.X) > 3 || Math.Abs(my - pressPt.Y) > 3)) peekMoved = true;
+                        if (peekMoved)
+                        {
+                            cfg.queuePeekCustom = true;
+                            cfg.queuePeekX = (int)Math.Round((mx - offX) * hud.U) + Ox;
+                            cfg.queuePeekY = (int)Math.Round((my - offY) * hud.U) + Oy;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (ui.Released && drag != NONE)
+            {
+                if (drag == SEEK && s.DurationMs > 0) c.SeekTo((long)(seekFrac * s.DurationMs));
+                else if (drag == PEEK && !peekMoved && peekRowDown >= 0) c.SkipToQueue(peekRowDown);
+                else if (drag != SEEK) needSave = true;
+                drag = NONE;
+            }
+            else if (!ui.Down && !ui.Released) drag = NONE;
+
+            if (ui.WheelNotches != 0 && !ui.OverPanel && panelFull && panelRect.Contains(mx, my))
+                c.ChangeVolume((int)Math.Sign(ui.WheelNotches) * c.Config.volumeStep);
+        }
+
+        void KeyDown(int vk)
+        {
+            OverlayConfig cfg = c.Config;
+            bool typing = ui.FocusId != -1;
+            if (vk == 27) // Esc
+            {
+                if (typing) ui.FocusId = -1;
+                else if (linkMode) linkMode = false;
+                else if (!CloseTopWindow()) SetInteractive(false);
                 return;
             }
-            if (panelRect.Contains(m))
+            if (typing)
             {
-                drag = MOVE;
-                offX = m.X - x;
-                offY = m.Y - (cfg.hudY - Oy) / hud.U;
+                if (vk == 8) ui.Backspace = true;
+                else if (vk == 13) ui.Enter = true;
+                return;
             }
-        }
-
-        int VolAt(float mx, float x, float w)
-        {
-            double f = (mx - (x + Hud.VOL_BAR_X)) / (w - Hud.VOL_BAR_X - Hud.VOL_RIGHT);
-            return (int)Math.Round(Math.Max(0, Math.Min(1, f)) * 100);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (!interactive) return;
-            OverlayConfig cfg = c.Config;
-            PointF m = ToUnits(e.Location);
-            mouse = m;
-            switch (drag)
+            if (hotVkParsed != 0 && (uint)vk == hotVkParsed) { SetInteractive(false); return; }
+            switch (vk)
             {
-                case MOVE:
-                {
-                    int nx = (int)Math.Round((m.X - offX) * hud.U), ny = (int)Math.Round((m.Y - offY) * hud.U);
-                    nx = Math.Max(-(int)(panelRect.Width * hud.U) + 40, Math.Min(surf.W - 40, nx));
-                    ny = Math.Max(0, Math.Min(surf.H - 40, ny));
-                    cfg.hudX = nx + Ox; // stored in desktop pixels
-                    cfg.hudY = ny + Oy;
-                    break;
-                }
-                case RESIZE:
-                {
-                    Hud.Layout L = Hud.GetLayout(cfg);
-                    float wu = Math.Abs(m.X - anchorX);
-                    float sc = Math.Max(0.5f, Math.Min(3f, wu / L.W));
-                    cfg.hudScale = (float)Math.Round(sc, 3);
-                    float nw = L.W * cfg.hudScale, nh = L.H * cfg.hudScale;
-                    float left = corner % 2 == 1 ? anchorX : anchorX - nw;
-                    float top = corner >= 2 ? anchorY : anchorY - nh;
-                    cfg.hudX = (int)Math.Round(left * hud.U) + Ox;
-                    cfg.hudY = (int)Math.Round(top * hud.U) + Oy;
-                    break;
-                }
-                case SEEK:
-                    seekFrac = hud.BarFrac(cfg, m.X);
-                    break;
-                case VOL:
-                {
-                    float x = (cfg.hudX - Ox) / hud.U;
-                    volPct = VolAt(m.X, x, CtlW);
-                    long now = Controller.Now();
-                    if (now - lastVolSend > 150)
-                    {
-                        lastVolSend = now;
-                        c.SetVolume(volPct);
-                    }
-                    break;
-                }
-                default:
-                    UpdateCursor(m);
-                    break;
+                case 32: c.TogglePlay(); break;
+                case 37: c.SeekBy(-cfg.seekStepSeconds * 1000L); break;
+                case 39: c.SeekBy(cfg.seekStepSeconds * 1000L); break;
+                case 38: c.ChangeVolume(cfg.volumeStep); break;
+                case 40: c.ChangeVolume(-cfg.volumeStep); break;
             }
-        }
-
-        void UpdateCursor(PointF m)
-        {
-            int k = CornerAt(m);
-            Cursor want = Cursors.Default;
-            if (k == 0 || k == 3) want = Cursors.SizeNWSE;
-            else if (k == 1 || k == 2) want = Cursors.SizeNESW;
-            else if (panelFull && hud.InBar(c.Config, m.X, m.Y)) want = Cursors.Hand;
-            else if (panelRect.Contains(m)) want = Cursors.SizeAll;
-            if (Cursor != want) Cursor = want;
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            if (!interactive) return;
-            PlaybackState s = c.State;
-            if (drag == SEEK) c.SeekTo((long)(seekFrac * s.DurationMs));
-            else if (drag == VOL) c.SetVolume(volPct);
-            else if (drag == MOVE || drag == RESIZE) c.Save();
-            drag = NONE;
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (!interactive || !panelFull) return;
-            if (panelRect.Contains(ToUnits(e.Location))) c.ChangeVolume(Math.Sign(e.Delta) * c.Config.volumeStep);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-            if (!interactive) return;
-            OverlayConfig cfg = c.Config;
-            switch (e.KeyCode)
-            {
-                case Keys.Escape: SetInteractive(false); break;
-                case Keys.Space: c.TogglePlay(); break;
-                case Keys.Left: c.SeekBy(-cfg.seekStepSeconds * 1000L); break;
-                case Keys.Right: c.SeekBy(cfg.seekStepSeconds * 1000L); break;
-                case Keys.Up: c.ChangeVolume(cfg.volumeStep); break;
-                case Keys.Down: c.ChangeVolume(-cfg.volumeStep); break;
-                default: return;
-            }
-            e.Handled = true;
         }
 
         // ------------------------------------------------------------ dialogs

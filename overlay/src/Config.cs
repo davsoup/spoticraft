@@ -133,6 +133,12 @@ namespace SpotiCraftOverlay
             return style == 2 ? alignVinyl : style == 1 ? alignCd : alignBlock;
         }
 
+        // CD and vinyl share one layout; these pick the settings of the active style
+        public int DSize() { return style == 2 ? vinylSize : cdSize; }
+        public bool DText() { return style == 2 ? vinylText : cdText; }
+        public int DBox() { return style == 2 ? vinylBgMode : cdBgMode; }
+        public int DDark() { return style == 2 ? vinylDarkness : cdDarkness; }
+
         // ------------------------------------------------------------ load / save
 
         static readonly FieldInfo[] Fields = typeof(OverlayConfig).GetFields(BindingFlags.Public | BindingFlags.Instance);

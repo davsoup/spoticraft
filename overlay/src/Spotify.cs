@@ -351,7 +351,7 @@ namespace SpotiCraftOverlay
     }
 
     /// <summary>Thin blocking wrapper over the Spotify Web API player endpoints. Worker threads only.</summary>
-    public sealed class SpotifyApi
+    public sealed partial class SpotifyApi
     {
         const string Base = "https://api.spotify.com/v1";
         readonly SpotifyAuth auth;
@@ -453,6 +453,7 @@ namespace SpotiCraftOverlay
             public int Code;
             public string Body;
             public long RetryAfter;
+            public void EnsureOk() { if (Code < 200 || Code >= 300) throw Error(this); }
         }
 
         void Command(string method, string path)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -44,6 +45,19 @@ namespace SpotiCraftOverlay
         long skipDirAt;
         string beforeLastKey = "", currentTrack = "";
         readonly object trackLock = new object();
+
+        // lyrics / queue / browser
+        public volatile Lyrics Lyrics = new Lyrics();
+        public volatile List<Item> QueueItems = new List<Item>();
+        public volatile List<Item> PlaylistItems = new List<Item>();
+        public volatile List<Item> LikedItems = new List<Item>();
+        public volatile List<Item> SearchItems = new List<Item>();
+        public CoverCache Covers = new CoverCache(Http);
+        public volatile string BrowserNote = "";
+        public volatile bool BrowserLoading;
+        public volatile bool ShowSearchTab;
+        long nextQueueAt;
+        int queueBusy;
 
         int polling;
         long nextPollAt, lastCommandAt;
@@ -171,6 +185,8 @@ namespace SpotiCraftOverlay
                 }
                 beforeLastKey = prevKey;
                 Art = a;
+                Lyrics = new Lyrics();
+                Interlocked.Exchange(ref nextQueueAt, 0);
             }
         }
 
@@ -308,6 +324,133 @@ namespace SpotiCraftOverlay
             Exception inner = e;
             while (inner.InnerException != null) inner = inner.InnerException;
             return string.IsNullOrEmpty(inner.Message) ? inner.GetType().Name : inner.Message;
+        }
+
+        // ------------------------------------------------------------ lyrics, queue, browser
+
+        /// <summary>Fetches lyrics for the current track once lyrics are on.</summary>
+        public void EnsureLyrics()
+        {
+            PlaybackState s = State;
+            if (s.Active && Config.showLyrics && Lyrics.Status == Lyrics.IDLE) Lyrics.Fetch(Http, s);
+        }
+
+        /// <summary>Keeps the queue-peek list fresh (every few seconds, and right after a track change).</summary>
+        public void RefreshQueueIfNeeded(bool interactive)
+        {
+            OverlayConfig cfg = Config;
+            if (!cfg.queuePeek || !(interactive || cfg.queuePeekHud) || !auth.HasLogin) return;
+            long now = Now();
+            if (now < Interlocked.Read(ref nextQueueAt) || Interlocked.CompareExchange(ref queueBusy, 1, 0) != 0) return;
+            Interlocked.Exchange(ref nextQueueAt, now + (interactive ? 6000 : 20000));
+            SpotifyApi a = api;
+            work.Add(() =>
+            {
+                try { QueueItems = a.GetQueue(); }
+                catch (Exception) { }
+                finally { Interlocked.Exchange(ref queueBusy, 0); }
+            });
+        }
+
+        /// <summary>Skip ahead so queue entry index (0 = next song) starts playing.</summary>
+        public void SkipToQueue(int index)
+        {
+            if (!RequireActive()) return;
+            List<Item> q = QueueItems;
+            if (index < 0 || index >= q.Count) return;
+            QueueItems = q.GetRange(index + 1, q.Count - index - 1);
+            SpotifyApi a = api;
+            int times = index + 1;
+            Run(() =>
+            {
+                for (int i = 0; i < times; i++)
+                {
+                    a.Next();
+                    if (i + 1 < times) Thread.Sleep(150);
+                }
+                Interlocked.Exchange(ref nextPollAt, Now() + 500);
+                Interlocked.Exchange(ref nextQueueAt, Now() + 800);
+            });
+        }
+
+        public List<Item> BrowserItems(int tab)
+        {
+            return tab == 0 ? QueueItems : tab == 1 ? PlaylistItems : tab == 2 ? LikedItems : SearchItems;
+        }
+
+        public void LoadTab(int tab, bool force)
+        {
+            if (tab == 3) return;
+            if (!force && BrowserItems(tab).Count > 0) return;
+            if (!auth.HasLogin) { BrowserNote = "Not logged in"; return; }
+            SpotifyApi a = api;
+            BrowserLoading = true;
+            BrowserNote = "";
+            work.Add(() =>
+            {
+                try
+                {
+                    if (tab == 0) QueueItems = a.GetQueue();
+                    else if (tab == 1) PlaylistItems = a.GetPlaylists();
+                    else LikedItems = a.GetLiked();
+                }
+                catch (SpotifyException e) { BrowserNote = e.Message; }
+                catch (Exception e) { BrowserNote = "Spotify: " + Describe(e); }
+                finally { BrowserLoading = false; }
+            });
+        }
+
+        /// <summary>mode: 0 = show results, 1 = queue the top result, 2 = play the top result.</summary>
+        public void Search(string query, int mode)
+        {
+            if (!auth.HasLogin) { SetStatus("Not logged in", 4000); return; }
+            if (string.IsNullOrWhiteSpace(query)) return;
+            SpotifyApi a = api;
+            SetStatus("Searching...", 3000);
+            work.Add(() =>
+            {
+                try
+                {
+                    List<Item> res = a.SearchTracks(query);
+                    SearchItems = res;
+                    if (res.Count == 0) { SetStatus("No results for \"" + query + "\"", 4000); return; }
+                    Item top = res[0];
+                    if (mode == 1) { a.QueueTrack(top.Uri); SetStatus("Queued: " + top.Name, 4000); }
+                    else if (mode == 2) { a.PlayTrack(top.Uri); Interlocked.Exchange(ref nextPollAt, Now() + 600); SetStatus("Playing: " + top.Name, 4000); }
+                    else { BrowserNote = ""; ShowSearchTab = true; }
+                }
+                catch (SpotifyException e) { SetStatus(e.Message, 4000); }
+                catch (Exception e) { SetStatus("Spotify: " + Describe(e), 4000); }
+            });
+        }
+
+        public void PlayItem(Item it)
+        {
+            SpotifyApi a = api;
+            SetStatus("Playing: " + it.Name, 3000);
+            Run(() =>
+            {
+                if (it.Track) a.PlayTrack(it.Uri); else a.PlayContext(it.Uri);
+                Interlocked.Exchange(ref nextPollAt, Now() + 600);
+            });
+        }
+
+        public void QueueItem(Item it)
+        {
+            SpotifyApi a = api;
+            SetStatus("Queued: " + it.Name, 3000);
+            Run(() =>
+            {
+                a.QueueTrack(it.Uri);
+                QueueItems = new List<Item>();
+                Interlocked.Exchange(ref nextQueueAt, 0);
+            });
+        }
+
+        public void ToggleLyrics()
+        {
+            Config.showLyrics = !Config.showLyrics;
+            Save();
         }
 
         // ------------------------------------------------------------ beat glow preset
