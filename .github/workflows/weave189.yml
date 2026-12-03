@@ -1,0 +1,38 @@
+name: build-weave-1.8.9
+on:
+  push:
+    paths:
+      - 'spotifyhud-weave-1.8.9/**'
+      - '.github/workflows/weave189.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: spotifyhud-weave-1.8.9
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          java-version: |
+            8
+            17
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.4.0
+      - run: gradle build --no-daemon
+      - name: Publish jar as a release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep '^mod_version' spotifyhud-weave-1.8.9/gradle.properties | cut -d= -f2)
+          ls spotifyhud-weave-1.8.9/build/libs
+          gh release delete "weave-1.8.9-v$V" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "weave-1.8.9-v$V" spotifyhud-weave-1.8.9/build/libs/spotifyhud-weave-1.8.9-$V.jar --title "spotifyhud Weave 1.8.9 v$V" --notes "Built automatically"
