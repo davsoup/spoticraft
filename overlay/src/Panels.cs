@@ -13,7 +13,7 @@ namespace SpotiCraftOverlay
         {
             public RectangleF R;
             public bool Open, Placed, Drag;
-            public float T, Ox, Oy;
+            public float T, Ox, Oy, S = 1f;
             public Win(float w, float h) { R = new RectangleF(0, 0, w, h); }
         }
 
@@ -101,8 +101,77 @@ namespace SpotiCraftOverlay
 
         Win WinOf(string key) { return key == "cust" ? wCust : key == "lib" ? wLib : key == "help" ? wHelp : null; }
 
+        // ---- corner-drag resize for dock and windows (uniform scale)
+        string rz;                       // key being resized
+        int rzCorner;
+        float rzAx, rzAy, rzW, rzH, rzS0;
+
+        void DrawCorners(RectangleF r)
+        {
+            ui.H.Handle(r.Left, r.Top); ui.H.Handle(r.Right, r.Top);
+            ui.H.Handle(r.Left, r.Bottom); ui.H.Handle(r.Right, r.Bottom);
+        }
+
+        int CornerOf(RectangleF r, float mx, float my)
+        {
+            float[] xs = { r.Left, r.Right, r.Left, r.Right }, ys = { r.Top, r.Top, r.Bottom, r.Bottom };
+            for (int i = 0; i < 4; i++) if (Math.Abs(mx - xs[i]) <= 6 && Math.Abs(my - ys[i]) <= 6) return i;
+            return -1;
+        }
+
+        RectangleF DockRect(float baseW, float baseH)
+        {
+            float x = dockBaseX + dockOffX, y = dockBaseY + dockOffY;
+            return new RectangleF(x, y, baseW * DockScale, baseH * DockScale);
+        }
+
+        void ResizeStep()
+        {
+            float mx = ui.RawX, my = ui.RawY;
+            if (rz == null)
+            {
+                if (!ui.Pressed || ui.ActiveId != -1) return;
+                // windows (top first), then the dock
+                for (int i = ui.ZOrder.Count - 1; i >= -1 && rz == null; i--)
+                {
+                    string key = i >= 0 ? ui.ZOrder[i] : "dock";
+                    RectangleF g;
+                    float sc;
+                    Win w = WinOf(key);
+                    if (i >= 0)
+                    {
+                        if (w == null || !w.Open) continue;
+                        g = new RectangleF(w.R.X, w.R.Y, w.R.Width * w.S, w.R.Height * w.S); sc = w.S;
+                    }
+                    else { g = DockRect(DockWidth, DockHeight); sc = DockScale; }
+                    int k = CornerOf(g, mx, my);
+                    if (k < 0) continue;
+                    rz = key; rzCorner = k; rzW = g.Width / sc; rzH = g.Height / sc; rzS0 = sc;
+                    rzAx = k % 2 == 1 ? g.Left : g.Right; rzAy = k >= 2 ? g.Top : g.Bottom;
+                    ui.ConsumePress();
+                }
+                return;
+            }
+            if (!ui.Down) { rz = null; return; }
+            float ns = Math.Max(0.5f, Math.Min(2.5f, Math.Max(Math.Abs(mx - rzAx) / rzW, Math.Abs(my - rzAy) / rzH)));
+            float left = rzCorner % 2 == 1 ? rzAx : rzAx - rzW * ns;
+            float top = rzCorner >= 2 ? rzAy : rzAy - rzH * ns;
+            if (rz == "dock")
+            {
+                float auto = DockScale / dockMul;
+                dockMul = ns / auto;
+                dockOffX = left - dockBaseX; dockOffY = top - dockBaseY;
+            }
+            else
+            {
+                Win w = WinOf(rz);
+                w.S = ns; w.R = new RectangleF(left, top, w.R.Width, w.R.Height);
+            }
+        }
+
         void DrawWindows(float sw, float sh)
         {
+            ResizeStep();
             var keys = new List<string> { "cust", "lib", "help" };
             keys.Sort((a, b) => ui.ZOrder.IndexOf(a).CompareTo(ui.ZOrder.IndexOf(b)));
             foreach (string key in keys)
@@ -114,6 +183,7 @@ namespace SpotiCraftOverlay
                 string title = key == "cust" ? "Customize" : key == "lib" ? "Library" : "Help";
                 string icon = key == "cust" ? "gear" : key == "lib" ? "list" : "bolt";
                 bool closed;
+                ui.PushScale(w.R.X, w.R.Y, w.S);
                 RectangleF content = ui.Window(key, ref w.R, title, icon, w.T, out closed, ref w.Drag, ref w.Ox, ref w.Oy, sw, sh);
                 if (w.Open)
                 {
@@ -124,7 +194,12 @@ namespace SpotiCraftOverlay
                     ui.PopClip();
                 }
                 ui.EndWindow();
+                ui.PopScale();
+                ui.H.Mark(w.R.X - 12, w.R.Y - 8, w.R.Width * w.S + 26, w.R.Height * w.S + 30);
                 if (closed) w.Open = false;
+                var gr = new RectangleF(w.R.X, w.R.Y, w.R.Width * w.S, w.R.Height * w.S);
+                if (w.Open && (rz == key || (rz == null && RectangleF.Inflate(gr, 8, 8).Contains(ui.RawX, ui.RawY) && !ui.AnyHot)))
+                    DrawCorners(gr);
             }
         }
 
@@ -133,12 +208,14 @@ namespace SpotiCraftOverlay
         float DockHeight { get { return panelFull ? DOCK_FULL : DOCK_MIN; } }
         float dockOffX, dockOffY, dockGrabX, dockGrabY;
         bool dockDrag;
-        float DockScale { get { return Math.Max(0.6f, Math.Min(1f, panelW / 236f)); } }
+        float dockMul = 1f, dockBaseX, dockBaseY;
+        float DockScale { get { return Math.Max(0.5f, Math.Min(2.5f, Math.Max(0.6f, Math.Min(1f, panelW / 236f)) * dockMul)); } }
         float DockWidth { get { return Math.Max(panelW, 236); } }
 
         void DrawDock(OverlayConfig cfg, PlaybackState s, float x, float y, float sw, float sh)
         {
             float w = DockWidth, h = DockHeight;
+            dockBaseX = x - dockOffX; dockBaseY = y - dockOffY;
             var r = new RectangleF(x, y, w, h);
             float ds = DockScale;
             ui.PushScale(x, y, ds);
@@ -212,6 +289,8 @@ namespace SpotiCraftOverlay
             ui.EndLayer();
             ui.PopScale();
             ui.H.Mark(x - 12, y - 8, w * ds + 26, h * ds + 26);
+            if (rz == "dock" || (rz == null && RectangleF.Inflate(new RectangleF(x, y, w * ds, h * ds), 8, 8).Contains(ui.RawX, ui.RawY)))
+                DrawCorners(new RectangleF(x, y, w * ds, h * ds));
         }
 
         void DrawHint(float sw, float sh)
@@ -265,7 +344,7 @@ namespace SpotiCraftOverlay
                 if (ui.Pill("cust.link", new RectangleF(area.X, by, 100, 17), "Link mode", "bolt", linkMode)) linkMode = !linkMode;
                 if (ui.Pill("cust.reset", new RectangleF(area.X + 106, by, 100, 17), "Reset position", null, false))
                 {
-                    dockOffX = dockOffY = 0; c.Config.hudX = 24; c.Config.hudY = 80; c.Config.queuePeekCustom = false; needSave = true;
+                    dockOffX = dockOffY = 0; dockMul = 1f; wCust.S = wLib.S = wHelp.S = 1f; c.Config.hudX = 24; c.Config.hudY = 80; c.Config.queuePeekCustom = false; needSave = true;
                 }
                 if (c.HasLogin && ui.Pill("cust.logout", new RectangleF(area.X + 212, by, 70, 17), "Log out", null, false)) c.Logout();
                 if (ui.Pill("cust.cid", new RectangleF(area.X + 288, by, 100, 17), "Spotify clientId", null, false)) AskClientId();

@@ -32,7 +32,7 @@ namespace SpotiCraftOverlay
         int peekN;
 
         // canvas interaction
-        const int NONE = 0, MOVE = 1, SEEK = 2, RESIZE = 4, PEEK = 5;
+        const int NONE = 0, MOVE = 1, SEEK = 2, RESIZE = 4, PEEK = 5, PRESIZE = 6;
         int drag = NONE;
         float offX, offY, anchorX, anchorY, startW, startScale;
         int startSize;
@@ -363,6 +363,11 @@ namespace SpotiCraftOverlay
                         for (int i = 0; i < peekN; i++) keep.Add(q[i].Art);
                         c.Covers.Retain(keep);
                         hud.Peek(cfg, art, q, c.Covers, peekRect);
+                        if (interactive)
+                        {
+                            hud.Handle(peekRect.Left, peekRect.Top); hud.Handle(peekRect.Right, peekRect.Top);
+                            hud.Handle(peekRect.Left, peekRect.Bottom); hud.Handle(peekRect.Right, peekRect.Bottom);
+                        }
                     }
                 }
             }
@@ -424,6 +429,14 @@ namespace SpotiCraftOverlay
             return -1;
         }
 
+        int PeekCorner(float mx, float my)
+        {
+            RectangleF r = peekRect;
+            float[] xs = { r.Left, r.Right, r.Left, r.Right }, ys = { r.Top, r.Top, r.Bottom, r.Bottom };
+            for (int i = 0; i < 4; i++) if (Math.Abs(mx - xs[i]) <= 5 && Math.Abs(my - ys[i]) <= 5) return i;
+            return -1;
+        }
+
         void CanvasInput(OverlayConfig cfg, PlaybackState s)
         {
             float mx = ui.Mx, my = ui.My;
@@ -441,6 +454,19 @@ namespace SpotiCraftOverlay
                     startW = r.Width;
                     startScale = cfg.hudScale;
                     startSize = cfg.DSize();
+                }
+                else if (peekN > 0 && PeekCorner(mx, my) >= 0)
+                {
+                    drag = PRESIZE;
+                    corner = PeekCorner(mx, my);
+                    RectangleF r = peekRect;
+                    anchorX = corner % 2 == 1 ? r.Left : r.Right;
+                    anchorY = corner >= 2 ? r.Top : r.Bottom;
+                    startW = r.Width;
+                    startScale = cfg.queuePeekScale;
+                    cfg.queuePeekCustom = true;
+                    cfg.queuePeekX = (int)Math.Round(r.X * hud.U) + Ox;
+                    cfg.queuePeekY = (int)Math.Round(r.Y * hud.U) + Oy;
                 }
                 else if (panelFull && s.DurationMs > 0 && hud.InBar(cfg, mx, my))
                 {
@@ -490,6 +516,18 @@ namespace SpotiCraftOverlay
                         float top = corner >= 2 ? anchorY : anchorY - nr.Height;
                         cfg.hudX = (int)Math.Round(left * hud.U) + Ox;
                         cfg.hudY = (int)Math.Round(top * hud.U) + Oy;
+                        break;
+                    }
+                    case PRESIZE:
+                    {
+                        Mod.Def d = Mod.Get("queuePeekScale");
+                        float ratio = Math.Abs(mx - anchorX) / Math.Max(1f, startW);
+                        cfg.queuePeekScale = (float)Math.Round(Math.Max(d.Lo, Math.Min(d.Hi, startScale * ratio)), 2);
+                        RectangleF nr = hud.PeekRect(cfg, peekN, panelRect, true, surf.W / hud.U);
+                        float left = corner % 2 == 1 ? anchorX : anchorX - nr.Width;
+                        float top = corner >= 2 ? anchorY : anchorY - nr.Height;
+                        cfg.queuePeekX = (int)Math.Round(left * hud.U) + Ox;
+                        cfg.queuePeekY = (int)Math.Round(top * hud.U) + Oy;
                         break;
                     }
                     case SEEK:

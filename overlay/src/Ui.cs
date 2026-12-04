@@ -131,6 +131,7 @@ namespace SpotiCraftOverlay
         public bool Pressing(string key) { return ActiveId == Id(key); }
         public bool Pressed { get { return pressNow; } }
         public bool Released { get { return releaseNow; } }
+        public void ConsumePress() { pressNow = false; }
 
         /// <summary>Drag surface: true while pressed on it (or just released); fx/fy are 0..1 inside r.</summary>
         public bool DragArea(string key, RectangleF r, out float fx, out float fy)
@@ -531,13 +532,13 @@ namespace SpotiCraftOverlay
             Panel(r, 9);
             var bar = new RectangleF(r.X, r.Y, r.Width, 24);
             string tkey = key + ".title";
-            if (pressNow && Can(bar)) { dragging = true; dragOffX = Mx - win.X; dragOffY = My - win.Y; }
+            if (pressNow && Can(bar)) { dragging = true; dragOffX = RawX - win.X; dragOffY = RawY - win.Y; }
             if (dragging)
             {
                 if (Down || releaseNow)
                 {
-                    win.X = Math.Max(-win.Width + 60, Math.Min(screenW - 60, Mx - dragOffX));
-                    win.Y = Math.Max(0, Math.Min(screenH - 24, My - dragOffY));
+                    win.X = Math.Max(-win.Width + 60, Math.Min(screenW - 60, RawX - dragOffX));
+                    win.Y = Math.Max(0, Math.Min(screenH - 24, RawY - dragOffY));
                 }
                 if (releaseNow || !Down) dragging = false;
             }

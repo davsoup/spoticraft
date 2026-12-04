@@ -10,7 +10,7 @@ namespace SpotiCraftOverlay
 {
     static class Program
     {
-        public const string Version = "0.3.1";
+        public const string Version = "0.3.2";
 
         [STAThread]
         static void Main()
