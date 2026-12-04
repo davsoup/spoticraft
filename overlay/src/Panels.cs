@@ -131,12 +131,17 @@ namespace SpotiCraftOverlay
         // ------------------------------------------------------------ dock
 
         float DockHeight { get { return panelFull ? DOCK_FULL : DOCK_MIN; } }
+        float dockOffX, dockOffY, dockGrabX, dockGrabY;
+        bool dockDrag;
+        float DockScale { get { return Math.Max(0.6f, Math.Min(1f, panelW / 236f)); } }
         float DockWidth { get { return Math.Max(panelW, 236); } }
 
         void DrawDock(OverlayConfig cfg, PlaybackState s, float x, float y, float sw, float sh)
         {
             float w = DockWidth, h = DockHeight;
             var r = new RectangleF(x, y, w, h);
+            float ds = DockScale;
+            ui.PushScale(x, y, ds);
             ui.BeginLayer(r);
             ui.Panel(r, 9);
             float topH = panelFull ? 54 : 30;
@@ -197,7 +202,16 @@ namespace SpotiCraftOverlay
             if (ui.Pill("dock.hud", new RectangleF(p0, py, pw, 17), cfg.showHud ? "HUD on" : "HUD off", "eye", cfg.showHud)) { cfg.showHud = !cfg.showHud; needSave = true; }
             if (ui.Pill("dock.beat", new RectangleF(p1, py, pw, 17), "Beat", "wave", cfg.beatEnabled)) c.ToggleBeatGlow();
             if (ui.Pill("dock.help", new RectangleF(p2, py, pw, 17), "Help", "bolt", wHelp.Open)) ToggleWin(wHelp, "help", sw, sh, (sw - 420) / 2, (sh - 300) / 2 - 20);
+            // drag the dock by any empty part of it
+            if (ui.Pressed && ui.ActiveId == -1 && ui.Hover(r) && !dockDrag) { dockDrag = true; dockGrabX = ui.RawX - dockOffX; dockGrabY = ui.RawY - dockOffY; }
+            if (dockDrag)
+            {
+                if (ui.Down) { dockOffX = ui.RawX - dockGrabX; dockOffY = ui.RawY - dockGrabY; }
+                else dockDrag = false;
+            }
             ui.EndLayer();
+            ui.PopScale();
+            ui.H.Mark(x - 12, y - 8, w * ds + 26, h * ds + 26);
         }
 
         void DrawHint(float sw, float sh)
@@ -251,7 +265,7 @@ namespace SpotiCraftOverlay
                 if (ui.Pill("cust.link", new RectangleF(area.X, by, 100, 17), "Link mode", "bolt", linkMode)) linkMode = !linkMode;
                 if (ui.Pill("cust.reset", new RectangleF(area.X + 106, by, 100, 17), "Reset position", null, false))
                 {
-                    c.Config.hudX = 24; c.Config.hudY = 80; c.Config.queuePeekCustom = false; needSave = true;
+                    dockOffX = dockOffY = 0; c.Config.hudX = 24; c.Config.hudY = 80; c.Config.queuePeekCustom = false; needSave = true;
                 }
                 if (c.HasLogin && ui.Pill("cust.logout", new RectangleF(area.X + 212, by, 70, 17), "Log out", null, false)) c.Logout();
                 if (ui.Pill("cust.cid", new RectangleF(area.X + 288, by, 100, 17), "Spotify clientId", null, false)) AskClientId();

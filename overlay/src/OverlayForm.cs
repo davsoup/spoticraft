@@ -154,9 +154,9 @@ namespace SpotiCraftOverlay
             if (ui == null) ui = new Ui(hud);
             switch (t)
             {
-                case 1: ui.Mx = a / hud.U; ui.My = b / hud.U; break;
-                case 2: ui.Mx = a / hud.U; ui.My = b / hud.U; ui.Down = true; ui.PressEdge = true; break;
-                case 3: ui.Mx = a / hud.U; ui.My = b / hud.U; ui.Down = false; ui.ReleaseEdge = true; break;
+                case 1: ui.RawX = ui.Mx = a / hud.U; ui.RawY = ui.My = b / hud.U; break;
+                case 2: ui.RawX = ui.Mx = a / hud.U; ui.RawY = ui.My = b / hud.U; ui.Down = true; ui.PressEdge = true; break;
+                case 3: ui.RawX = ui.Mx = a / hud.U; ui.RawY = ui.My = b / hud.U; ui.Down = false; ui.ReleaseEdge = true; break;
                 case 4: if (interactive) ui.WheelNotches += cc / 120f; break;
                 case 5: if (interactive) KeyDown(a); break;
                 case 6: SetInteractive(!interactive); break;
@@ -367,7 +367,7 @@ namespace SpotiCraftOverlay
                 }
             }
 
-            float below = bottom + (interactive ? DockHeight + 4 : 3);
+            float below = bottom + (interactive ? DockHeight * DockScale + 4 + dockOffY : 3);
             string st = c.Status;
             if (st.Length > 0 && (bottom > y || interactive))
             {
@@ -405,7 +405,7 @@ namespace SpotiCraftOverlay
                     hud.Handle(r.Left, r.Bottom);
                     hud.Handle(r.Right, r.Bottom);
                 }
-                DrawDock(cfg, s, x, bottom + 4, sw, sh);
+                DrawDock(cfg, s, x + dockOffX, bottom + 4 + dockOffY, sw, sh);
                 DrawWindows(sw, sh);
                 DrawHint(sw, sh);
                 if (needSave && !ui.Down) { c.Save(); needSave = false; }

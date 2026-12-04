@@ -13,7 +13,9 @@ namespace SpotiCraftOverlay
     sealed class Ui
     {
         public readonly Hud H;
-        public float Mx, My;
+        public float Mx, My;           // mouse in the current (possibly scaled) space
+        public float RawX, RawY;       // mouse in screen units
+        float xo, yo, xs = 1;
         public bool Down;
         public bool PressEdge, ReleaseEdge;      // set by events, snapshotted per frame
         public float WheelNotches;
@@ -56,7 +58,8 @@ namespace SpotiCraftOverlay
             pressNow = PressEdge; PressEdge = false;
             releaseNow = ReleaseEdge; ReleaseEdge = false;
             hoverLayer = 0;
-            foreach (var kv in prevRects) if (kv.Value.Contains(Mx, My)) hoverLayer = kv.Key;
+            Mx = RawX; My = RawY; xs = 1;
+            foreach (var kv in prevRects) if (kv.Value.Contains(RawX, RawY)) hoverLayer = kv.Key;
             var t = prevRects; prevRects = layerRects; layerRects = t; // reuse list
             layerRects.Clear();
             layerCounter = 0;
@@ -88,10 +91,27 @@ namespace SpotiCraftOverlay
         public void BeginLayer(RectangleF r)
         {
             curLayer = ++layerCounter;
-            layerRects.Add(new KeyValuePair<int, RectangleF>(curLayer, r));
+            layerRects.Add(new KeyValuePair<int, RectangleF>(curLayer, new RectangleF(xo + (r.X - xo) * xs, yo + (r.Y - yo) * xs, r.Width * xs, r.Height * xs)));
         }
 
         public void EndLayer() { curLayer = 0; }
+
+        public void PushScale(float ox, float oy, float sc)
+        {
+            xo = ox; yo = oy; xs = sc;
+            H.G.TranslateTransform(ox, oy);
+            H.G.ScaleTransform(sc, sc);
+            H.G.TranslateTransform(-ox, -oy);
+            Mx = ox + (RawX - ox) / sc; My = oy + (RawY - oy) / sc;
+        }
+
+        public void PopScale()
+        {
+            H.G.TranslateTransform(xo, yo);
+            H.G.ScaleTransform(1 / xs, 1 / xs);
+            H.G.TranslateTransform(-xo, -yo);
+            xs = 1; Mx = RawX; My = RawY;
+        }
 
         public bool Can(RectangleF r) { return curLayer == hoverLayer && r.Contains(Mx, My); }
 
